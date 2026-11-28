@@ -1,5 +1,5 @@
-import api from './data.js?v=6';
-import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=6';
+import api from './data.js?v=7';
+import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=7';
 
 /* ---------- basics ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -319,7 +319,11 @@ async function renderToday() {
   $$('[data-acc]').forEach(b => b.onclick = () => guard(async () => {
     const r = reqs.find(x => x.id === b.dataset.acc);
     const digits = s => String(s || '').replace(/\D/g, '').slice(-9);
-    let p = r.phone && S.patients.find(x => digits(x.phone) && digits(x.phone) === digits(r.phone));
+    // One phone can belong to several family members: match by phone AND name, never phone alone.
+    const nm = s => String(s || '').replace(/[ً-ْـ]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+      .replace(/عبد\s+/g, 'عبد').replace(/\s+/g, ' ').trim().toLowerCase();
+    const sameName = (a, b) => { a = nm(a); b = nm(b); return !!a && !!b && (a === b || a.startsWith(b + ' ') || b.startsWith(a + ' ')); };
+    let p = r.phone && S.patients.find(x => digits(x.phone) && digits(x.phone) === digits(r.phone) && sameName(x.name, r.name));
     if (!p) {
       const id = await api.add('patients', { name: r.name, phone: r.phone || '', medical: {}, notes: (r.source ? r.source + ': ' : '') + (r.text || '') });
       await loadPatients(); p = patientById(id);
