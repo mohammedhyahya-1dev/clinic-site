@@ -145,3 +145,21 @@ tr.click:hover td{background:#f9fafb}
 .dwrap input[type=date]{color:transparent;-webkit-text-fill-color:transparent}
 .dwrap input[type=date]::-webkit-datetime-edit{color:transparent;-webkit-text-fill-color:transparent}
 .dwrap .dlabel{position:absolute;inset:0;padding:9px 12px;display:flex;align-items:center;pointer-events:none;white-space:nowrap}
+
+/* accounts */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.chip{border:1px solid var(--line);background:#fff;border-radius:99px;padding:6px 14px;cursor:pointer;font-size:14px}
+.chip.on{background:var(--navy);border-color:var(--navy);color:#fff}
+.stats.acc{grid-template-columns:repeat(3,1fr)}
+.stats.acc .n{font-size:19px;margin:4px 0 6px;line-height:1.35}
+.stats.acc .hint{font-size:12px;color:var(--muted);line-height:1.6}
+.stat.pos .n{color:var(--ok)}
+.stat.neg .n{color:var(--bad)}
+.hint .up{color:var(--ok)} .hint .down{color:var(--bad)}
+.bar{height:6px;background:#eef2f6;border-radius:99px;margin-top:6px;overflow:hidden}
+.bar span{display:block;height:100%;background:var(--navy);border-radius:99px}
+.learn details{border-top:1px solid var(--line);padding:10px 0}
+.learn summary{cursor:pointer;font-weight:600}
+.learn p{margin-top:8px;color:#344054;line-height:1.8}
+@media(max-width:900px){.stats.acc{grid-template-columns:1fr 1fr}}
+main td bdi,.stats.acc .n bdi{white-space:nowrap}

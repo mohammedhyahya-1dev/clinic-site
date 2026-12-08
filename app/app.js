@@ -1,5 +1,5 @@
-import api from './data.js?v=8';
-import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=8';
+import api from './data.js?v=9';
+import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=9';
 
 /* ---------- basics ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -85,14 +85,17 @@ const balHtml = b => {
 };
 
 /* ---------- shell ---------- */
-const NAV = [['today', '🏠'], ['appointments', '📅'], ['patients', '👥'], ['settings', '⚙️']];
+const NAV = [['today', '🏠'], ['appointments', '📅'], ['patients', '👥'], ['accounts', '💰'], ['settings', '⚙️']];
+// Accounts (money) page is for the doctor's login only.
+const isDoctor = () => api.demo || String(S.user?.email || '').startsWith('doctor@');
+const navItems = () => NAV.filter(([k]) => k !== 'accounts' || isDoctor());
 function applyLang() {
   document.documentElement.lang = lang; document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   document.title = `${t('appName')} — ${t('clinic')}`;
 }
 function shell(active, inner) {
-  const nav = NAV.map(([k, i]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${i} ${t(k)}</a>`).join('');
-  const mnav = NAV.map(([k, i]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}"><span>${i}</span>${t(k)}</a>`).join('');
+  const nav = navItems().map(([k, i]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}">${i} ${t(k)}</a>`).join('');
+  const mnav = navItems().map(([k, i]) => `<a href="#/${k}" class="${active === k ? 'on' : ''}"><span>${i}</span>${t(k)}</a>`).join('');
   $('#app').innerHTML = `
   <div class="shell">
     <aside class="side">
@@ -720,6 +723,171 @@ function printReceipt(p, x, bal) {
   w.document.close();
 }
 
+/* ---------- ACCOUNTS ---------- */
+const EXP_CATS = [['rent', 'fixed'], ['salaries', 'fixed'], ['power', 'fixed'], ['internet', 'fixed'],
+  ['materials', 'var'], ['lab', 'var'], ['implants', 'var'], ['ads', 'var'], ['maintenance', 'var'], ['other', 'var']];
+const expType = k => (EXP_CATS.find(c => c[0] === k) || [k, 'var'])[1];
+const PERIODS = [['today', 'pToday'], ['week', 'pWeek'], ['month', 'pMonth'], ['lastMonth', 'pLastMonth'], ['year', 'pYear'], ['custom', 'pCustom']];
+const monthRange = (y, m) => [`${y}-${pad(m)}-01`, ymd(new Date(y, m, 0))];
+function periodRange(p, from, to) {
+  const d = todayStr(); const [y, m] = d.split('-').map(Number);
+  if (p === 'today') return [d, d];
+  if (p === 'week') { const wd = new Date(d + 'T12:00:00').getDay(); const ws = addDays(d, -((wd + 1) % 7)); return [ws, addDays(ws, 6)]; }
+  if (p === 'lastMonth') return m === 1 ? monthRange(y - 1, 12) : monthRange(y, m - 1);
+  if (p === 'year') return [`${y}-01-01`, `${y}-12-31`];
+  if (p === 'custom' && from && to) return from <= to ? [from, to] : [to, from];
+  return monthRange(y, m);
+}
+function prevRange(a, b, p) {
+  if (p === 'month' || p === 'lastMonth') { const [y, m] = a.split('-').map(Number); return m === 1 ? monthRange(y - 1, 12) : monthRange(y, m - 1); }
+  if (p === 'year') { const y = Number(a.slice(0, 4)) - 1; return [`${y}-01-01`, `${y}-12-31`]; }
+  const len = Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5) + 1;
+  return [addDays(a, -len), addDays(a, -1)];
+}
+const sumCur = (list, f) => { const s = { IQD: 0, USD: 0 }; list.forEach(x => { s[x.cur === 'USD' ? 'USD' : 'IQD'] += Number(x[f]) || 0; }); return s; };
+const toIQD = s => (s.IQD || 0) + (s.USD || 0) * (S.settings?.rate || 1520);
+const pair = (s, cls = '') => {
+  const parts = ['IQD', 'USD'].filter(c => s[c]).map(c => `<span class="${cls}">${money(s[c], c)}</span>`);
+  return `<bdi dir="ltr">${parts.join('<br>') || money(0, 'IQD')}</bdi>`;
+};
+const inRange = (list, a, b) => api.list(list, [['date', '>=', a], ['date', '<=', b]]);
+
+async function renderAccounts() {
+  shell('accounts', `<div class="boot">${t('loading')}</div>`);
+  S.acc ||= { p: 'month', from: '', to: '' };
+  const { p: per } = S.acc;
+  const [a, b] = periodRange(per, S.acc.from, S.acc.to);
+  const [pa, pb] = prevRange(a, b, per);
+  if (!S.patients.length) await loadPatients();
+  const [pays, exps, trs, prevPays, prevExps, allTr, allPay] = await Promise.all([
+    inRange('payments', a, b), inRange('expenses', a, b), inRange('treatments', a, b),
+    inRange('payments', pa, pb), inRange('expenses', pa, pb), api.list('treatments'), api.list('payments'),
+  ]);
+  const done = trs.filter(x => x.status === 'done');
+  const inc = sumCur(pays, 'amount'), exp = sumCur(exps, 'amount'), work = sumCur(done, 'price');
+  const net = { IQD: inc.IQD - exp.IQD, USD: inc.USD - exp.USD };
+  const incI = toIQD(inc), expI = toIQD(exp), netI = incI - expI;
+  const prevNetI = toIQD(sumCur(prevPays, 'amount')) - toIQD(sumCur(prevExps, 'amount'));
+  const marginPct = incI > 0 ? Math.round(netI / incI * 100) : null;
+  const fixedExp = sumCur(exps.filter(x => expType(x.category) === 'fixed'), 'amount');
+
+  // Debts: every patient's done treatments minus their payments (all time).
+  const byP = {};
+  allTr.filter(x => x.status === 'done').forEach(x => { const r = byP[x.patientId] ||= { IQD: 0, USD: 0 }; r[x.cur === 'USD' ? 'USD' : 'IQD'] += Number(x.price) || 0; });
+  allPay.forEach(x => { const r = byP[x.patientId] ||= { IQD: 0, USD: 0 }; r[x.cur === 'USD' ? 'USD' : 'IQD'] -= Number(x.amount) || 0; });
+  const debtors = Object.entries(byP).map(([id, r]) => ({ id, r, p: patientById(id) }))
+    .filter(d => d.p && (d.r.IQD > 0 || d.r.USD > 0))
+    .map(d => ({ ...d, r: { IQD: Math.max(d.r.IQD, 0), USD: Math.max(d.r.USD, 0) } }))
+    .sort((x, y) => toIQD(y.r) - toIQD(x.r));
+  const debtTot = debtors.reduce((s, d) => ({ IQD: s.IQD + d.r.IQD, USD: s.USD + d.r.USD }), { IQD: 0, USD: 0 });
+
+  const group = (list, key, f) => {
+    const g = {}; list.forEach(x => { const k = key(x); const r = g[k] ||= { n: 0, s: { IQD: 0, USD: 0 } }; r.n++; r.s[x.cur === 'USD' ? 'USD' : 'IQD'] += Number(x[f]) || 0; });
+    const rows = Object.entries(g).map(([k, r]) => ({ k, ...r, i: toIQD(r.s) })).sort((x, y) => y.i - x.i);
+    const max = Math.max(1, ...rows.map(r => r.i));
+    return rows.map(r => ({ ...r, w: Math.round(r.i / max * 100) }));
+  };
+  const barTable = (rows, label) => rows.length ? `<table><thead><tr><th></th><th>${t('count')}</th><th>${t('total')}</th></tr></thead><tbody>${rows.map(r => `<tr>
+      <td>${esc(label(r.k))}<div class="bar"><span style="width:${r.w}%"></span></div></td><td>${r.n}</td><td>${pair(r.s)}</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${t('noData')}</div>`;
+
+  const delta = prevNetI ? Math.round((netI - prevNetI) / Math.abs(prevNetI) * 100) : null;
+  const periodTitle = a === b ? dayName(a) : `${fmtDate(a)} – ${fmtDate(b)}`;
+  const lessons = lang === 'ar' ? [
+    ['الدخل مو نفس الربح', 'الدخل هو كل الفلوس اللي دخلت. الربح هو اللي يبقى بعد ما تدفع كل المصاريف. عيادة دخلها 10 مليون ومصاريفها 9 مليون ربحها مليون بس.'],
+    ['المقبوض والمنجز', '«المقبوض» هي الفلوس اللي بإيدك. «الشغل المنجز» قيمة العلاج اللي سويته. إذا المنجز أكثر من المقبوض، يعني الديون دتكبر وفلوسك عند المرضى.'],
+    ['المصاريف الثابتة والمتغيرة', 'الثابتة تدفعها حتى لو ما إجه ولا مريض (إيجار، رواتب، مولدة). المتغيرة تزيد ويه الشغل (مواد، مختبر، زرعات). اعرف مجموع الثابتة بالشهر: هذا الحد اللي لازم تدخله حتى ما تخسر.'],
+    ['هامش الربح', 'من كل 100 ألف تدخل، شكد يبقالك؟ إذا هالرقم دينزل شهر بعد شهر، شوف أي مصروف دَيكبر، أو راجع أسعارك.'],
+    ['الديون', 'تابع كل مريض عليه باقي. الأفضل تاخذ دفعة مقدمة قبل الزرعة أو التاج، وتقسّم الباقي على مراحل العلاج.'],
+    ['عادات بسيطة', 'سجّل كل دفعة وكل مصروف بنفس اليوم. لا تخلط فلوسك الشخصية ويه فلوس العيادة. حط راتب لنفسك وسجله كمصروف، وقارن كل شهر ويه الشهر اللي قبله.'],
+  ] : [
+    ['Income is not profit', 'Income is all money that came in. Profit is what is left after paying every expense.'],
+    ['Received vs completed', 'Received is cash in hand. Completed is the value of work done. If completed is higher, patient debts are growing.'],
+    ['Fixed vs variable costs', 'Fixed costs are paid even with no patients (rent, salaries, generator). Variable costs grow with work (materials, lab, implants). Monthly fixed costs are your break-even minimum.'],
+    ['Profit margin', 'Out of every 100 received, how much do you keep? If it falls month after month, find the growing expense or review prices.'],
+    ['Patient debts', 'Follow up everyone who owes. Take a deposit before implants or crowns and split the rest across treatment stages.'],
+    ['Simple habits', 'Record every payment and expense the same day. Keep personal and clinic money apart. Pay yourself a salary and record it as an expense. Compare each month with the one before.'],
+  ];
+
+  $('main').innerHTML = (api.demo ? `<div class="alert" style="margin-bottom:12px">${t('demo')}</div>` : '') + `
+    <div class="top"><h2>${t('accounts')} · <span style="font-weight:500">${esc(periodTitle)}</span></h2>
+      <button class="btn primary" id="ae">+ ${t('addExpense')}</button></div>
+    <div class="chips">${PERIODS.map(([k, l]) => `<button class="chip ${per === k ? 'on' : ''}" data-per="${k}">${t(l)}</button>`).join('')}</div>
+    ${per === 'custom' ? `<div class="row" style="margin-bottom:14px;align-items:flex-end;flex-wrap:wrap">
+      <div class="field" style="margin:0"><label>${t('accFrom')}</label><input type="date" id="cf" value="${esc(S.acc.from || a)}"></div>
+      <div class="field" style="margin:0"><label>${t('accTo')}</label><input type="date" id="ct" value="${esc(S.acc.to || b)}"></div>
+      <button class="btn" id="cgo">${t('show')}</button></div>` : ''}
+    <div class="stats acc">
+      <div class="stat"><div class="l">${t('received')}</div><div class="n">${pair(inc)}</div><div class="hint">${t('receivedHint')}</div></div>
+      <div class="stat"><div class="l">${t('expenses')}</div><div class="n">${pair(exp)}</div><div class="hint">${t('expensesHint')}</div></div>
+      <div class="stat ${netI < 0 ? 'neg' : 'pos'}"><div class="l">${t('netProfit')}</div><div class="n">${pair(net)}</div>
+        <div class="hint">${t('netHint')}${(inc.USD || exp.USD) ? `<br>${t('approxIqd')}: <b><bdi dir="ltr">${money(Math.round(netI), 'IQD')}</bdi></b>` : ''}
+        ${marginPct !== null ? `<br>${t('margin')}: <b><bdi dir="ltr">${marginPct}</bdi></b>` : ''}
+        ${delta !== null ? `<br><b class="${delta < 0 ? 'down' : 'up'}"><bdi dir="ltr">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta)}%</bdi></b> ${t('vsPrev')}` : ''}</div></div>
+      <div class="stat"><div class="l">${t('workDone')}</div><div class="n">${pair(work)}</div><div class="hint">${t('workHint')}</div></div>
+      <div class="stat"><div class="l">${t('debts')}</div><div class="n">${pair(debtTot, 'owe')}</div><div class="hint">${t('debtsHint')}</div></div>
+      <div class="stat"><div class="l">${t('fixedTotal')}</div><div class="n">${pair(fixedExp)}</div><div class="hint">${t('fixedHint')}</div></div>
+    </div>
+    <div class="cols" style="margin-bottom:16px">
+      <div class="card"><h3>${t('expenses')}</h3>
+        ${exps.length ? `<table><thead><tr><th>${t('date')}</th><th>${t('category')}</th><th>${t('amount')}</th><th></th></tr></thead><tbody>
+          ${exps.sort((x, y) => (y.date || '').localeCompare(x.date || '')).map(x => `<tr><td>${esc(fmtDate(x.date))}</td>
+            <td>${esc(t(x.category || 'other'))} <span class="pill ${expType(x.category) === 'fixed' ? 'planned' : ''}">${t(expType(x.category) === 'fixed' ? 'fixed' : 'variable')}</span>${x.note ? `<div class="muted" style="font-size:12px">${esc(x.note)}</div>` : ''}</td>
+            <td><b><bdi dir="ltr">${money(x.amount, x.cur)}</bdi></b></td>
+            <td><button class="btn sm" data-ee="${esc(x.id)}">✎</button> <button class="btn sm danger" data-ed="${esc(x.id)}">✕</button></td></tr>`).join('')}
+        </tbody></table>` : `<div class="empty">${t('noExpenses')}</div>`}</div>
+      <div class="card"><h3>${t('byCategory')}</h3>${barTable(group(exps, x => x.category || 'other', 'amount'), k => t(k))}</div>
+    </div>
+    <div class="cols" style="margin-bottom:16px">
+      <div class="card"><h3>${t('byProc')}</h3>${barTable(group(done, x => x.procedure || '—', 'price'), k => k)}</div>
+      <div class="card"><h3>${t('byMethod')}</h3>${barTable(group(pays, x => x.method || 'cash', 'amount'), k => t(k))}</div>
+    </div>
+    <div class="cols" style="margin-bottom:16px">
+      <div class="card"><h3>${t('paysInPeriod')} <span class="pill">${pays.length}</span></h3>
+        ${pays.length ? `<div style="max-height:420px;overflow:auto"><table><tbody>${pays.sort((x, y) => (y.date || '').localeCompare(x.date || '')).map(x => `<tr>
+          <td>${esc(fmtDate(x.date))}</td><td><a href="#/patient/${esc(x.patientId)}">${esc(x.patientName || patientById(x.patientId)?.name || '')}</a></td>
+          <td><b><bdi dir="ltr">${money(x.amount, x.cur)}</bdi></b></td><td class="muted">${t(x.method || 'cash')}</td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">${t('noData')}</div>`}</div>
+      <div class="card"><h3>${t('debtors')} <span class="pill">${debtors.length}</span></h3>
+        ${debtors.length ? `<div style="max-height:420px;overflow:auto"><table><tbody>${debtors.map(d => `<tr class="click" data-pt="${esc(d.id)}">
+          <td>${esc(d.p.name)}<div class="muted ltr" style="font-size:12px">${esc(d.p.phone || '')}</div></td><td>${pair(d.r, 'money owe')}</td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">${t('noData')}</div>`}</div>
+    </div>
+    <div class="card learn"><h3>📘 ${t('learn')}</h3>
+      ${lessons.map(([h, x], i) => `<details ${i === 0 ? 'open' : ''}><summary>${esc(h)}</summary><p>${esc(x)}</p></details>`).join('')}</div>`;
+
+  $$('[data-per]').forEach(btn => btn.onclick = () => { S.acc.p = btn.dataset.per; renderAccounts(); });
+  if ($('#cgo')) $('#cgo').onclick = () => { S.acc.from = $('#cf').value; S.acc.to = $('#ct').value; renderAccounts(); };
+  $('#ae').onclick = () => openExpense({}, renderAccounts);
+  $$('[data-ee]').forEach(btn => btn.onclick = () => openExpense(exps.find(x => x.id === btn.dataset.ee), renderAccounts));
+  $$('[data-ed]').forEach(btn => btn.onclick = () => guard(async () => {
+    if (!confirm(t('confirmDel'))) return;
+    await api.del('expenses', btn.dataset.ed); toast(t('deleted')); renderAccounts();
+  }));
+  $$('[data-pt]').forEach(r => r.onclick = () => { location.hash = '#/patient/' + r.dataset.pt; });
+}
+
+function openExpense(x, after) {
+  x ||= {};
+  modal(`<h3>${x.id ? '✎ ' + t('expenses') : t('addExpense')}</h3>
+   <div class="grid2">
+     <div class="field"><label>${t('amount')} *</label><input type="number" id="xa" min="0" class="ltr" value="${esc(x.amount ?? '')}"></div>
+     <div class="field"><label>${t('currency')}</label><select id="xc"><option value="IQD">${t('iqd')}</option><option value="USD" ${x.cur === 'USD' ? 'selected' : ''}>${t('usd')}</option></select></div>
+     <div class="field"><label>${t('category')}</label><select id="xk">${EXP_CATS.map(([k, ty]) => `<option value="${k}" ${x.category === k ? 'selected' : ''}>${t(k)} (${t(ty === 'fixed' ? 'fixed' : 'variable')})</option>`).join('')}</select></div>
+     <div class="field"><label>${t('date')}</label><input type="date" id="xd" value="${esc(x.date || todayStr())}"></div>
+   </div>
+   <div class="field"><label>${t('notes')}</label><input id="xn" value="${esc(x.note || '')}"></div>
+   <div class="err" id="xerr"></div>
+   <div class="modal-actions"><button class="btn" id="xcan">${t('cancel')}</button><button class="btn primary" id="xsave">${t('save')}</button></div>`, () => {
+    $('#xcan').onclick = closeModal;
+    $('#xsave').onclick = () => guard(async () => {
+      const amount = Number($('#xa').value);
+      if (!amount) { $('#xerr').textContent = t('amount') + ': ' + t('required'); return; }
+      $('#xsave').disabled = true;
+      const data = { amount, cur: $('#xc').value, category: $('#xk').value, date: $('#xd').value || todayStr(), note: $('#xn').value.trim() };
+      if (x.id) await api.set('expenses', x.id, data); else await api.add('expenses', data);
+      closeModal(); toast(t('saved')); after();
+    });
+  });
+}
+
 /* ---------- SETTINGS ---------- */
 async function renderSettings() {
   shell('settings', `<div class="boot">${t('loading')}</div>`);
@@ -755,7 +923,7 @@ async function renderSettings() {
   });
   $('#bk').onclick = () => guard(async () => {
     const out = {};
-    for (const c of ['patients', 'appointments', 'treatments', 'payments', 'settings']) out[c] = await api.list(c);
+    for (const c of ['patients', 'appointments', 'treatments', 'payments', 'expenses', 'settings']) out[c] = await api.list(c);
     const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), ...out }, null, 1)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `clinic-backup-${todayStr()}.json`; a.click();
   });
@@ -772,6 +940,7 @@ async function route() {
     if (page === 'patients') return renderPatients();
     if (page === 'patient' && id) return renderPatient(decodeURIComponent(id));
     if (page === 'settings') return renderSettings();
+    if (page === 'accounts') return isDoctor() ? renderAccounts() : renderToday();
     return renderToday();
   });
 }

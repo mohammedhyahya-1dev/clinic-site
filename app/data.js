@@ -1,8 +1,8 @@
 // Data layer: Firebase (live) or localStorage (demo mode: ?demo=1)
-import { firebaseConfig, EMAIL_DOMAIN } from './config.js?v=8';
+import { firebaseConfig, EMAIL_DOMAIN } from './config.js?v=9';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
-const COLS = ['patients', 'appointments', 'treatments', 'payments', 'settings', 'files'];
+const COLS = ['patients', 'appointments', 'treatments', 'payments', 'settings', 'files', 'expenses'];
 
 let api;
 
@@ -20,7 +20,7 @@ if (DEMO) {
     async login(u, p) { if (!u || !p) throw new Error('auth/invalid-credential'); user = { email: u + '@' + EMAIL_DOMAIN }; listeners.forEach(f => f(user)); },
     async logout() { user = null; listeners.forEach(f => f(user)); },
     async list(col, where) {
-      let rows = Object.entries(mem[col]).map(([id, d]) => ({ id, ...d }));
+      let rows = Object.entries(mem[col] || {}).map(([id, d]) => ({ id, ...d }));
       if (where) rows = rows.filter(r => where.every(([k, op, v]) =>
         op === '==' ? r[k] === v : op === '>=' ? r[k] >= v : op === '<=' ? r[k] <= v : true));
       return rows;
