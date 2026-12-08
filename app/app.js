@@ -1,5 +1,5 @@
-import api from './data.js?v=7';
-import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=7';
+import api from './data.js?v=8';
+import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=8';
 
 /* ---------- basics ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -11,8 +11,21 @@ const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const todayStr = () => ymd(new Date());
 const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
-const dayName = s => new Date(s + 'T12:00:00').toLocaleDateString(lang === 'ar' ? 'ar-IQ' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'short' });
-const fmtDate = s => s ? new Date(s + 'T12:00:00').toLocaleDateString(lang === 'ar' ? 'ar-IQ' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : t('none');
+// Dates are always shown as numbers (day/month/year) — never month names.
+const dmy = s => { const [y, m, d] = String(s).slice(0, 10).split('-'); return `${Number(d)}/${Number(m)}/${y}`; };
+const dayName = s => new Date(s + 'T12:00:00').toLocaleDateString(lang === 'ar' ? 'ar-IQ' : 'en-GB', { weekday: 'long' }) + ' ' + dmy(s).split('/').slice(0, 2).join('/');
+const fmtDate = s => s ? dmy(s) : t('none');
+// Native date fields show month names on iPad — cover the shown value with a numeric label.
+function numericDateField(inp) {
+  if (inp.dataset.dmy) return; inp.dataset.dmy = '1';
+  const w = document.createElement('span'); w.className = 'dwrap';
+  if (inp.style.width === 'auto') w.classList.add('auto');
+  inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+  const lab = document.createElement('span'); lab.className = 'dlabel'; w.appendChild(lab);
+  const upd = () => { lab.innerHTML = `<bdi dir="ltr">${inp.value ? dmy(inp.value) : '—'}</bdi>`; };
+  inp.addEventListener('input', upd); inp.addEventListener('change', upd); upd();
+}
+new MutationObserver(() => $$('input[type=date]:not([data-dmy])').forEach(numericDateField)).observe(document.documentElement, { childList: true, subtree: true });
 const money = (n, cur) => {
   const v = Number(n) || 0;
   return cur === 'USD' ? `$${v.toLocaleString('en-US')}` : `${v.toLocaleString('en-US')} ${t('iqd')}`;
