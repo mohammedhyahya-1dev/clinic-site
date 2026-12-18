@@ -1,5 +1,5 @@
-import api from './data.js?v=9';
-import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=9';
+import api from './data.js?v=10';
+import { L, DEFAULT_PROCS, MED_KEYS, PROCS_VERSION, OLD_DEFAULT_NAMES } from './i18n.js?v=10';
 
 /* ---------- basics ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -85,7 +85,7 @@ const balHtml = b => {
 };
 
 /* ---------- shell ---------- */
-const NAV = [['today', '🏠'], ['appointments', '📅'], ['patients', '👥'], ['accounts', '💰'], ['settings', '⚙️']];
+const NAV = [['today', '🏠'], ['appointments', '📅'], ['chats', '💬'], ['patients', '👥'], ['accounts', '💰'], ['settings', '⚙️']];
 // Accounts (money) page is for the doctor's login only.
 const isDoctor = () => api.demo || String(S.user?.email || '').startsWith('doctor@');
 const navItems = () => NAV.filter(([k]) => k !== 'accounts' || isDoctor());
@@ -888,6 +888,134 @@ function openExpense(x, after) {
   });
 }
 
+/* ---------- CHATS (Huda: WhatsApp + Instagram) ---------- */
+// The messages live on Huda's server, not in the clinic database. This page shows them,
+// lets the doctor/assistant reply by hand, and switches Huda off/on in one chat.
+let chatTimer = null;
+function stopChatTimer() { clearInterval(chatTimer); chatTimer = null; }
+const hm = ts => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const chatWhen = ts => ymd(new Date(ts)) === todayStr() ? hm(ts) : dmy(ymd(new Date(ts))).split('/').slice(0, 2).join('/');
+const chatPaused = c => !!c.paused || Number(c.pausedUntil || 0) > Date.now();
+const chatPatient = c => c.channel === 'wa' ? S.patients.find(p => phoneKey(p.phone) === c.contact) : null;
+function chatName(c) {
+  const p = chatPatient(c);
+  if (p) return p.name;
+  if (c.channel === 'ig') return c.name ? '@' + c.name : t('igGuest');
+  return c.name || '+' + c.contact;
+}
+const chPill = c => `<span class="pill ch-${esc(c.channel)}">${c.channel === 'wa' ? t('chWa') : t('chIg')}</span>`;
+function chatErrText(r) {
+  if (r.status === 401) return t('sessionOver');
+  if (r.status === 404) return t('chatGone');
+  if (r.data?.error === 'window_closed') return t('windowClosed');
+  return t('sendFailed');
+}
+
+async function renderChats() {
+  shell('chats', `<div class="boot">${t('loading')}</div>`);
+  if (!S.patients.length) { try { await loadPatients(); } catch (e) { console.warn(e); } }
+  $('main').innerHTML = (api.demo ? `<div class="alert" style="margin-bottom:12px">${t('demo')}</div>` : '') + `
+    <div class="top"><h2>${t('chats')}</h2></div>
+    <p class="muted" style="margin:-8px 0 14px">${t('chatsHint')}</p>
+    <div class="card chat-list" id="clist"><div class="empty">${t('loading')}</div></div>`;
+  let lastSig = '';
+  const load = async () => {
+    let r; try { r = await api.huda('/staff/chats'); } catch (e) { console.warn(e); r = { status: 0, data: null }; }
+    const box = $('#clist'); if (!box) return stopChatTimer();
+    if (r.status !== 200 || !r.data?.ok) {
+      if (lastSig) return; // keep showing the last good list during a short outage
+      box.innerHTML = `<div class="empty">${r.status === 401 ? t('sessionOver') : t('chatsErr')}<div style="margin-top:10px"><button class="btn" id="cretry">${t('retry')}</button></div></div>`;
+      $('#cretry').onclick = load; return;
+    }
+    const list = r.data.chats;
+    const sig = JSON.stringify(list.map(c => [c.key, c.lastTs, c.lastFrom, chatPaused(c)]));
+    if (sig === lastSig) return; lastSig = sig;
+    box.innerHTML = list.length ? list.map(c => `
+      <a class="chat-row" href="#/chat/${encodeURIComponent(c.key)}">
+        <div class="chat-row-main">
+          <div class="chat-row-top"><b><bdi>${esc(chatName(c))}</bdi></b>${chPill(c)}<span class="grow"></span><span class="muted ltr" style="font-size:12px">${esc(chatWhen(c.lastTs))}</span></div>
+          <div class="chat-row-last"><span class="muted">${c.lastFrom === 'huda' ? t('byHuda') + ': ' : c.lastFrom === 'staff' ? t('byStaff') + ': ' : ''}</span><bdi>${esc(c.lastText || '')}</bdi></div>
+          ${chatPaused(c) ? `<div class="row" style="gap:6px;margin-top:4px"><span class="pill cancelled">⏸ ${t('hudaOff')}</span>${c.lastFrom === 'patient' ? `<span class="pill arrived">${t('waitingYou')}</span>` : ''}</div>` : ''}
+        </div>
+      </a>`).join('') : `<div class="empty">${t('noChats')}</div>`;
+  };
+  await load();
+  stopChatTimer();
+  chatTimer = setInterval(() => { if (!document.hidden) load(); }, 15000);
+}
+
+async function renderChat(key) {
+  shell('chats', `<div class="boot">${t('loading')}</div>`);
+  if (!S.patients.length) { try { await loadPatients(); } catch (e) { console.warn(e); } }
+  let r; try { r = await api.huda('/staff/chat?key=' + encodeURIComponent(key)); } catch (e) { console.warn(e); r = { status: 0, data: null }; }
+  if (r.status !== 200 || !r.data?.ok) {
+    $('main').innerHTML = `<div class="top"><a class="btn" href="#/chats">${t('back')}</a></div>
+      <div class="card"><div class="empty">${r.status === 401 ? t('sessionOver') : r.status === 404 ? t('chatGone') : t('chatsErr')}</div></div>`;
+    return;
+  }
+  let chat = r.data.chat, shownSig = '';
+  const p = chatPatient(chat);
+  $('main').innerHTML = (api.demo ? `<div class="alert" style="margin-bottom:12px">${t('demo')}</div>` : '') + `
+    <div class="top chat-top"><div class="row"><a class="btn" href="#/chats">${t('back')}</a><h2><bdi>${esc(chatName(chat))}</bdi></h2>${chPill(chat)}</div>
+      <div class="row">${chat.channel === 'wa' ? `<span class="muted ltr">+${esc(chat.contact)}</span>` : ''}${p ? `<a class="btn sm" href="#/patient/${esc(p.id)}">${t('patientFile')}</a>` : ''}</div></div>
+    <div class="card chat-card">
+      <div class="chat-state" id="cst"></div>
+      <div class="chat-msgs" id="cms"></div>
+      <div id="cbox"></div>
+    </div>`;
+  const hoursText = h => h === 1 ? t('hours1') : h === 2 ? t('hours2') : `${h} ${t('hoursN')}`;
+  const drawState = () => {
+    const off = chatPaused(chat);
+    $('#cst').className = 'chat-state ' + (off ? 'off' : 'on');
+    $('#cst').innerHTML = `<span>${off ? '⏸' : '🟢'} ${chat.paused ? t('hudaOffManual') : off ? `${t('hudaOffUntil')} <bdi class="ltr">${esc(hm(chat.pausedUntil))}</bdi>.` : t('hudaOn')}</span>
+      <button class="btn sm ${off ? 'primary' : ''}" id="cpz">${off ? '▶ ' + t('startHuda') : '⏸ ' + t('stopHuda')}</button>`;
+    $('#cpz').onclick = () => guard(async () => {
+      $('#cpz').disabled = true;
+      const x = await api.huda('/staff/pause', { method: 'POST', body: { key, paused: !off } });
+      if (x.status === 200 && x.data?.ok) { chat = x.data.chat; draw(); } else { toast(chatErrText(x)); drawState(); }
+    });
+  };
+  const drawMsgs = () => {
+    const sig = JSON.stringify(chat.messages.map(m => [m.ts, m.from, m.text.length]));
+    if (sig === shownSig) return; shownSig = sig;
+    const box = $('#cms'), nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.children.length;
+    let day = '';
+    box.innerHTML = chat.messages.length ? chat.messages.map(m => {
+      const d = ymd(new Date(m.ts)); const sep = d !== day ? `<div class="chat-day ltr">${esc(dmy(d))}</div>` : ''; day = d;
+      return `${sep}<div class="bub ${esc(m.from)}">${m.from !== 'patient' ? `<b>${m.from === 'huda' ? t('byHuda') : t('byStaff')}</b>` : ''}<div dir="auto">${esc(m.text)}</div><small class="ltr">${esc(hm(m.ts))}</small></div>`;
+    }).join('') : `<div class="empty">${t('noMsgs')}</div>`;
+    if (nearEnd) box.scrollTop = box.scrollHeight;
+  };
+  const drawBox = () => {
+    const want = chat.canSend ? 'open' : 'closed';
+    if ($('#cbox').dataset.mode === want) return; $('#cbox').dataset.mode = want;
+    if (!chat.canSend) { $('#cbox').innerHTML = `<div class="alert chat-closed">${t('windowClosed')}</div>`; return; }
+    $('#cbox').innerHTML = `<div class="chat-send"><textarea id="ctx" rows="2" maxlength="2000" placeholder="${t('typeReply')}"></textarea><button class="btn primary" id="cgo">${t('send')}</button></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">${t('sendHint').replace('{h}', hoursText(Number(chat.pauseHours) || 2))}</div>`;
+    const go = () => guard(async () => {
+      const text = $('#ctx').value.trim(); if (!text || $('#cgo').disabled) return;
+      $('#cgo').disabled = true; $('#cgo').textContent = t('sending');
+      let x; try { x = await api.huda('/staff/send', { method: 'POST', body: { key, text } }); } catch (e) { console.warn(e); x = { status: 0, data: null }; }
+      if ($('#cgo')) { $('#cgo').disabled = false; $('#cgo').textContent = t('send'); }
+      if (x.status === 200 && x.data?.ok) { chat = x.data.chat; if ($('#ctx')) $('#ctx').value = ''; draw(); $('#cms').scrollTop = $('#cms').scrollHeight; }
+      else { toast(chatErrText(x)); if (x.data?.error === 'window_closed') { chat.canSend = false; drawBox(); } }
+    });
+    $('#cgo').onclick = go;
+    $('#ctx').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } };
+  };
+  const draw = () => { drawState(); drawMsgs(); drawBox(); };
+  draw();
+  stopChatTimer();
+  chatTimer = setInterval(async () => {
+    if (document.hidden) return;
+    if (!$('#cms')) return stopChatTimer();
+    try {
+      const x = await api.huda('/staff/chat?key=' + encodeURIComponent(key));
+      if (x.status === 200 && x.data?.ok && $('#cms')) { chat = x.data.chat; draw(); }
+    } catch (e) { console.warn(e); }
+  }, 8000);
+}
+
 /* ---------- SETTINGS ---------- */
 async function renderSettings() {
   shell('settings', `<div class="boot">${t('loading')}</div>`);
@@ -932,13 +1060,15 @@ async function renderSettings() {
 /* ---------- router ---------- */
 async function route() {
   if (!S.user) return renderLogin();
-  applyLang(); closeModal();
+  applyLang(); closeModal(); stopChatTimer();
   const [, page, id] = (location.hash || '#/today').split('/');
   if (!S.settings) await guard(loadSettings);
   await guard(async () => {
     if (page === 'appointments') return renderAppointments();
     if (page === 'patients') return renderPatients();
     if (page === 'patient' && id) return renderPatient(decodeURIComponent(id));
+    if (page === 'chats') return renderChats();
+    if (page === 'chat' && id) return renderChat(decodeURIComponent(id));
     if (page === 'settings') return renderSettings();
     if (page === 'accounts') return isDoctor() ? renderAccounts() : renderToday();
     return renderToday();

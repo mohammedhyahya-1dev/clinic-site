@@ -1,5 +1,5 @@
 // Data layer: Firebase (live) or localStorage (demo mode: ?demo=1)
-import { firebaseConfig, EMAIL_DOMAIN } from './config.js?v=9';
+import { firebaseConfig, EMAIL_DOMAIN, HUDA_API } from './config.js?v=10';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 const COLS = ['patients', 'appointments', 'treatments', 'payments', 'settings', 'files', 'expenses'];
@@ -31,6 +31,32 @@ if (DEMO) {
     async set(col, id, data) { mem[col][id] = { ...(mem[col][id] || {}), ...data, updatedAt: Date.now() }; save(); },
     async put(col, id, data) { (mem[col] ||= {})[id] = { ...data }; save(); },
     async del(col, id) { delete mem[col][id]; save(); },
+    // Demo chats: made-up people, nothing is sent anywhere.
+    async huda(path, { body } = {}) {
+      const now = Date.now(), m = 60000;
+      const D = api._chats ||= [
+        { key: 'wa:9647700000001', channel: 'wa', contact: '9647700000001', name: 'ام علي', paused: 0, pausedUntil: 0, lastInboundTs: now - 3 * m, pauseHours: 2, messages: [
+          { from: 'patient', text: 'السلام عليكم، شكد سعر الزرعة؟', ts: now - 9 * m }, { from: 'huda', text: 'وعليكم السلام، اهلاً وسهلاً بيكم 💐 (رد تجريبي)', ts: now - 8 * m },
+          { from: 'patient', text: 'اريد احجي ويه الدكتور', ts: now - 3 * m }] },
+        { key: 'ig:900000000000001', channel: 'ig', contact: '900000000000001', name: 'ahmed_basra', paused: 0, pausedUntil: now + 90 * m, lastInboundTs: now - 40 * m, pauseHours: 2, messages: [
+          { from: 'patient', text: 'مرحبا دكتور', ts: now - 40 * m }, { from: 'staff', text: 'هلا بيك، تفضل', ts: now - 30 * m }] },
+        { key: 'wa:9647700000002', channel: 'wa', contact: '9647700000002', name: '', paused: 0, pausedUntil: 0, lastInboundTs: now - 30 * 3600000, pauseHours: 2, messages: [
+          { from: 'patient', text: 'شوكت الدوام؟', ts: now - 30 * 3600000 }, { from: 'huda', text: 'رد تجريبي', ts: now - 30 * 3600000 + 20000 }] },
+      ];
+      const full = c => ({ ...c, now: Date.now(), canSend: Date.now() - c.lastInboundTs < 24 * 3600000 });
+      const line = c => { const l = c.messages.at(-1); return { key: c.key, channel: c.channel, contact: c.contact, name: c.name, lastTs: l.ts, lastText: l.text, lastFrom: l.from, paused: !!c.paused, pausedUntil: c.pausedUntil }; };
+      const key = body?.key ?? new URLSearchParams(path.split('?')[1] || '').get('key');
+      const c = D.find(x => x.key === key);
+      if (path.startsWith('/staff/chats')) return { status: 200, data: { ok: true, now: Date.now(), chats: D.map(line).sort((a, b) => b.lastTs - a.lastTs) } };
+      if (!c) return { status: 404, data: { ok: false, error: 'unknown_chat' } };
+      if (path.startsWith('/staff/send')) {
+        if (Date.now() - c.lastInboundTs >= 24 * 3600000) return { status: 409, data: { ok: false, error: 'window_closed' } };
+        c.messages.push({ from: 'staff', text: body.text, ts: Date.now() });
+        if (!c.paused) c.pausedUntil = Date.now() + c.pauseHours * 3600000;
+      }
+      if (path.startsWith('/staff/pause')) { c.paused = body.paused ? 1 : 0; if (!body.paused) c.pausedUntil = 0; }
+      return { status: 200, data: { ok: true, chat: full(c) } };
+    },
   };
 } else {
   const V = '10.12.2';
@@ -87,6 +113,18 @@ if (DEMO) {
     async set(col, id, data) { await F.setDoc(F.doc(db, col, id), { ...data, updatedAt: Date.now(), by: auth.currentUser?.email || '' }, { merge: true }); },
     async put(col, id, data) { await F.setDoc(F.doc(db, col, id), data); },
     async del(col, id) { await F.deleteDoc(F.doc(db, col, id)); },
+    // Talks to Huda's server with this login (so only signed-in staff get an answer).
+    async huda(path, { method = 'GET', body } = {}) {
+      const tok = await auth.currentUser?.getIdToken();
+      if (!tok) return { status: 401, data: null };
+      const res = await fetch(HUDA_API + path, {
+        method, cache: 'no-store',
+        headers: { authorization: `Bearer ${tok}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      let data = null; try { data = await res.json(); } catch {}
+      return { status: res.status, data };
+    },
   };
 }
 
